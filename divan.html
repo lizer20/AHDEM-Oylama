@@ -105,7 +105,7 @@
 <script type="module">
 import {
   sb, CONFIG, $, $$, esc, listen, pct, fmtDateTime, sonucHtml, pastaEtkilesim,
-  getTally, getVoterCount, getParticipants, downloadExcelCsv, warnIfNotConfigured
+  getTally, getVoterCount, getParticipants, downloadExcel, warnIfNotConfigured
 } from "./assets/app.js";
 
 let polls = [], voters = [];
@@ -424,7 +424,7 @@ async function pollExcel(poll) {
     eksik.forEach((v) => rows.push([v.full_name]));
   }
 
-  downloadExcelCsv(dosyaAdi(poll.title) + ".csv", rows);
+  downloadExcel(dosyaAdi(poll.title) + ".xlsx", rows, "Oylama");
 }
 
 $("#btn-tum-excel").addEventListener("click", async () => {
@@ -441,11 +441,11 @@ $("#btn-tum-excel").addEventListener("click", async () => {
       p.options.map((o, i) => `${o}: ${tally[i]}`).join(" | "),
     ]);
   }
-  downloadExcelCsv("ahdem-tum-oylamalar.csv", rows);
+  downloadExcel("ahdem-tum-oylamalar.xlsx", rows, "Tüm Oylamalar");
 });
 
 $("#btn-vekil-excel").addEventListener("click", () => {
-  downloadExcelCsv("ahdem-vekil-listesi.csv", [
+  downloadExcel("ahdem-vekil-listesi.xlsx", [
     ["AHDEM — Salondaki Vekiller"], [], ["Ad Soyad", "Giriş"],
     ...voters.map((v) => [v.full_name, fmtDateTime(v.created_at)]),
   ]);

@@ -144,5 +144,5 @@ Bir iki dakika içinde `https://KULLANICI.github.io/DEPO/` adresinde yayına gir
 
 * Divan şifresi tektir ve paylaşılır; kimin hangi işlemi yaptığı ayrıştırılmaz.
 * Oylama açıkken bir vekilin kaydı silinirse verdiği oy da silinir, sayaç düşer.
-* Excel çıktısı `.csv` biçimindedir (UTF-8 + noktalı virgül); Excel çift tıkla
-  doğrudan açar, Türkçe karakterler ve sütunlar bozulmaz.
+* Excel çıktısı gerçek `.xlsx` dosyasıdır (SheetJS). Kütüphane ilk dışa aktarmada
+  cdn.sheetjs.com'dan yüklenir; o an internet bağlantısı gerekir.

@@ -21,7 +21,7 @@ kullanan bir oylama uygulaması. Kurulum adımları için `README.md`.
 | Akış | Süre yok · oy değiştirilebilir · yoklama göstergesi var |
 | Aynı anda | Tek aktif oylama |
 | Divan | Tek paylaşılan şifre, sınırsız eşzamanlı kullanıcı |
-| Tutanak | Excel (`.csv`, UTF-8, `;` ayraçlı) |
+| Tutanak | Excel (`.xlsx`, SheetJS) |
 | Dil | Türkçe |
 
 ## Tema (ahdem.online'dan alındı)

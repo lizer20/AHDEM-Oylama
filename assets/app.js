@@ -156,25 +156,37 @@ export function fmtDateTime(iso) {
 }
 
 /**
- * Excel'in doğrudan açtığı CSV indirir.
- * UTF-8 BOM + ";" ayracı -> Türkçe karakterler ve sütunlar düzgün gelir.
+ * Gerçek Excel dosyası (.xlsx) indirir. Türkçe karakterler ve sütunlar her
+ * bilgisayarda doğru açılır. Kütüphane (SheetJS, ~1 MB) yalnızca ilk dışa
+ * aktarmada yüklenir; sayfa açılışını yavaşlatmaz.
  */
-export function downloadExcelCsv(filename, rows) {
-  const cell = (v) => {
-    const s = String(v ?? "");
-    return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-  };
-  const body = rows.map((r) => r.map(cell).join(";")).join("\r\n");
-  const blob = new Blob(["﻿" + "sep=;\r\n" + body], {
-    type: "text/csv;charset=utf-8;",
-  });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+const SHEETJS = "https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs";
+let sheetjsSozu = null;
+
+export async function downloadExcel(filename, rows, sheetName = "Tutanak") {
+  sheetjsSozu ??= import(SHEETJS).catch((e) => { sheetjsSozu = null; throw e; });
+  let XLSX;
+  try { XLSX = await sheetjsSozu; }
+  catch { alert("Excel kütüphanesi yüklenemedi. İnternet bağlantısını kontrol edip tekrar deneyin."); return; }
+
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  const sutun = Math.max(1, ...rows.map((r) => r.length));
+
+  // Sütun genişliği: tek hücreli başlık satırları hariç en uzun değere göre.
+  const genislik = Array(sutun).fill(8);
+  rows.filter((r) => r.length > 1).forEach((r) => r.forEach((v, i) => {
+    genislik[i] = Math.min(60, Math.max(genislik[i], String(v ?? "").length + 2));
+  }));
+  ws["!cols"] = genislik.map((wch) => ({ wch }));
+
+  // İlk satırdaki başlık tüm sütunlara yayılsın.
+  if (sutun > 1 && rows[0] && rows[0].length === 1) {
+    ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: sutun - 1 } }];
+  }
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.replace(/[\\/?*[\]:]/g, " ").slice(0, 31));
+  XLSX.writeFile(wb, filename, { compression: true });
 }
 
 /** Ayar dosyası boşsa sayfanın tepesine uyarı basar. */
