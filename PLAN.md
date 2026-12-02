@@ -47,6 +47,7 @@ divan.html              yönetici paneli
 assets/config.js        Supabase adresi ve anahtarı — kurulumda doldurulur
 assets/app.js           ortak yardımcılar
 assets/style.css        ortak stil (açık + koyu tema)
+assets/vendor/          Supabase kütüphanesi (sabit sürüm, tek dosya)
 supabase/schema.sql     veritabanı şeması, güvenlik kuralları, trigger'lar
 logolar/                AHDEM logoları
 ```

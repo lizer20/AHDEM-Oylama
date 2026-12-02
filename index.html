@@ -7,10 +7,12 @@
 <meta name="theme-color" content="#F1ECE3">
 <link rel="icon" href="logolar/favicon-32.png" sizes="32x32">
 <link rel="apple-touch-icon" href="logolar/apple-touch-icon.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600&display=swap" rel="stylesheet">
+<!-- Vekil ekranı yavaş ağda da açılsın diye dış yazı tipi yüklenmez; telefonun
+     kendi yazı tipi kullanılır. Betikler HTML ile aynı anda inmeye başlar. -->
 <link rel="stylesheet" href="assets/style.css">
+<link rel="modulepreload" href="assets/app.js">
+<link rel="modulepreload" href="assets/config.js">
+<link rel="modulepreload" href="assets/vendor/supabase-2.120.0.min.js">
 </head>
 <body>
 
@@ -20,6 +22,10 @@
   <span class="spacer"></span>
   <span class="who" id="who"></span>
 </header>
+
+<div class="wrap narrow hidden" id="baglanti" style="padding-bottom:0">
+  <div class="note">Bağlantı zayıf, yeniden deneniyor…</div>
+</div>
 
 <!-- 1) İsim girişi -->
 <section class="wrap narrow" id="view-giris">
@@ -49,9 +55,10 @@
 <script type="module">
 import {
   sb, $, esc, ensureAnonSession, normalizeName, titleCase,
-  getActivePoll, listen, warnIfNotConfigured
+  vekilDurum, listen, warnIfNotConfigured, zamanAsimi, agHatasiMi, bekle
 } from "./assets/app.js";
 
+let uid = null;       // anonim oturum kimliğim
 let me = null;        // voters satırım
 let poll = null;      // açık oylama
 let myVote = null;    // seçtiğim option_index
@@ -60,19 +67,106 @@ let busy = false;
 const viewGiris = $("#view-giris");
 const viewOylama = $("#view-oylama");
 
+const baglanti = (zayif) => $("#baglanti").classList.toggle("hidden", !zayif);
+
 async function baslat() {
   if (warnIfNotConfigured()) return;
-  await ensureAnonSession();
 
-  const { data: { user } } = await sb.auth.getUser();
-  const { data } = await sb.from("voters").select("*").eq("id", user.id).maybeSingle();
-  me = data ?? null;
-
-  if (me) girisTamam();
+  // İlk açılış: bağlantı gelene kadar artan aralıklarla sessizce yeniden dene.
+  for (let deneme = 0; ; deneme++) {
+    try {
+      const oturum = await ensureAnonSession();
+      uid = oturum.user.id;
+      durumuUygula(await vekilDurum(uid));
+      break;
+    } catch {
+      baglanti(true);
+      await bekle(Math.min(2000 * 2 ** deneme, 15000));
+    }
+  }
+  baglanti(false);
 
   // Telefonlar yalnızca oylamanın açılıp kapanmasını dinler, oy sayacını dinlemez.
   // (Her oy 140 telefona ayrı mesaj olarak gitmediği için canlı mesaj kotası korunur.)
-  listen("vekil-polls", "polls", tazele);
+  // Canlı bağlantı koptuktan sonra yeniden kurulunca aradaki değişiklik kaçmasın
+  // diye durum baştan sorulur.
+  let ilkAbonelik = true;
+  listen("vekil-polls", "polls", canliOlay, null, (durum) => {
+    if (durum !== "SUBSCRIBED") return;
+    if (ilkAbonelik) ilkAbonelik = false;
+    else tazele();
+  });
+
+  // Yedek: canlı bağlantı sessizce ölse bile ekran en geç ~30 sn'de düzelir.
+  // Rastgele aralık, 140 telefonun aynı anda sormasını önler.
+  const yedekKontrol = () => setTimeout(async () => {
+    if (!document.hidden) await tazele();
+    yedekKontrol();
+  }, 20000 + Math.random() * 10000);
+  yedekKontrol();
+
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) tazele(); });
+  addEventListener("online", tazele);
+}
+
+function durumuUygula(d) {
+  if (!d.me) {
+    // Kaydım yok (ya hiç girmedim ya da divan kaydımı sildi): giriş ekranı.
+    if (me) { me = null; poll = null; myVote = null; girisEkrani(); }
+    return;
+  }
+  const ilkGiris = !me;
+  me = d.me;
+  poll = d.poll;
+  myVote = d.vote;
+  if (ilkGiris) girisTamam();
+  else if (!busy) ciz();
+}
+
+// Aynı anda tek tazeleme; üst üste gelen çağrılar aynı isteği bekler.
+let tazeleniyor = null;
+function tazele() {
+  if (!uid) return Promise.resolve();
+  tazeleniyor ??= vekilDurum(uid)
+    .then((d) => { baglanti(false); durumuUygula(d); })
+    .catch(() => baglanti(true))
+    .finally(() => { tazeleniyor = null; });
+  return tazeleniyor;
+}
+
+/* ---------- Canlı mesaj ---------- */
+
+// Divan oylamayı açınca gelen mesaj oylamanın kendisini taşır; telefon yeniden
+// sorgu atmadan ekranı hemen çizer.
+function canliOlay(m) {
+  if (!me) return;
+  if (m.eventType === "DELETE") {
+    if (poll && m.old?.id === poll.id) { poll = null; myVote = null; if (!busy) ciz(); }
+    return;
+  }
+  const yeni = m.new;
+  if (!yeni?.id || !Array.isArray(yeni.options)) { tazele(); return; }
+
+  if (yeni.status === "open") {
+    const yeniOylama = !poll || poll.id !== yeni.id;
+    poll = yeni;
+    if (yeniOylama) { myVote = null; oyumuDogrula(yeni.id); }
+    if (!busy) ciz();
+  } else if (poll && poll.id === yeni.id) {
+    poll = null; myVote = null;
+    if (!busy) ciz();
+  }
+}
+
+// Kapatılıp yeniden açılan bir oylamada önceden verdiğim oy durabilir.
+// Tek küçük sorgu; 140 telefon aynı anda sormasın diye 0–3 sn dağıtılır.
+async function oyumuDogrula(pollId) {
+  await bekle(Math.random() * 3000);
+  const { data, error } = await sb.from("votes").select("option_index")
+    .eq("poll_id", pollId).eq("voter_id", uid).maybeSingle();
+  if (error || !data || !poll || poll.id !== pollId || busy) return;
+  myVote = data.option_index;
+  ciz();
 }
 
 /* ---------- İsim girişi ---------- */
@@ -81,7 +175,7 @@ $("#btn-gir").addEventListener("click", girisYap);
 $("#ad").addEventListener("keydown", (e) => { if (e.key === "Enter") girisYap(); });
 
 async function girisYap() {
-  if (busy) return;
+  if (busy || !uid) return;
   const ham = $("#ad").value;
   const key = normalizeName(ham);
   const hata = $("#giris-hata");
@@ -94,40 +188,52 @@ async function girisYap() {
 
   busy = true;
   $("#btn-gir").disabled = true;
-  const { data: { user } } = await sb.auth.getUser();
-  const { data, error } = await sb
+  const sonuc = await sb
     .from("voters")
-    .insert({ id: user.id, full_name: titleCase(ham), name_key: key })
+    .insert({ id: uid, full_name: titleCase(ham), name_key: key })
     .select()
     .single();
   busy = false;
   $("#btn-gir").disabled = false;
 
-  if (error) {
-    hata.innerHTML = error.code === "23505"
+  if (sonuc.error) {
+    // Kayıt sunucuya ulaşıp yanıtı yolda kaybolmuş olabilir: önce kaydım var mı bak.
+    if (agHatasiMi(sonuc) || sonuc.error.code === "23505") {
+      try {
+        const d = await vekilDurum(uid);
+        if (d.me) { durumuUygula(d); return; }
+      } catch { /* aşağıdaki mesaja düş */ }
+    }
+    hata.innerHTML = agHatasiMi(sonuc)
+      ? '<div class="note error">Bağlantı zayıf, kayıt yapılamadı. Lütfen tekrar deneyin.</div>'
+      : sonuc.error.code === "23505"
       ? '<div class="note error">Bu isim salonda zaten kayıtlı. Yanlışlıkla olduysa divandan kaydınızın silinmesini isteyin.</div>'
-      : '<div class="note error">Kayıt yapılamadı: ' + esc(error.message) + "</div>";
+      : '<div class="note error">Kayıt yapılamadı: ' + esc(sonuc.error.message) + "</div>";
     return;
   }
-  me = data;
-  girisTamam();
+  durumuUygula({ me: sonuc.data, poll: null, vote: null });
+  tazele();
+}
+
+function girisEkrani() {
+  viewOylama.classList.add("hidden");
+  viewGiris.classList.remove("hidden");
+  $("#who").innerHTML = "";
 }
 
 function girisTamam() {
   viewGiris.classList.add("hidden");
   viewOylama.classList.remove("hidden");
   $("#who").innerHTML = esc(me.full_name) + "<br><span class='muted'>salonda</span>";
-  tazele();
+  ciz();
 }
 
 /* ---------- Oylama ekranı ---------- */
 
-async function tazele() {
+// Sonuçlar vekil ekranında gösterilmez; yalnızca perdede ve divan panelinde görünür.
+function ciz(gonderiliyor = null) {
   if (!me) return;
-  poll = await getActivePoll();
-
   if (!poll) {
-    myVote = null;
     viewOylama.innerHTML = `
       <div class="waiting">
         <p class="eyebrow"><span class="dot"></span>Bekleniyor</p>
@@ -137,18 +243,9 @@ async function tazele() {
     return;
   }
 
-  const { data: oy } = await sb
-    .from("votes").select("option_index")
-    .eq("poll_id", poll.id).eq("voter_id", me.id).maybeSingle();
-  myVote = oy ? oy.option_index : null;
-
-  ciz();
-}
-
-// Sonuçlar vekil ekranında gösterilmez; yalnızca perdede ve divan panelinde görünür.
-function ciz() {
   const opts = poll.options;
   const verdim = myVote !== null;
+  const secili = gonderiliyor ?? myVote;
 
   viewOylama.innerHTML = `
     <p class="eyebrow">${poll.secret ? "Gizli oylama" : "Açık oylama"}</p>
@@ -157,14 +254,16 @@ function ciz() {
 
     <div class="options">
       ${opts.map((o, i) => `
-        <button class="option ${myVote === i ? "selected" : ""}" data-i="${i}">
+        <button class="option ${secili === i ? "selected" : ""}" data-i="${i}" ${gonderiliyor !== null ? "disabled" : ""}>
           <span class="mark">&#10003;</span>
           <span class="label">${esc(o)}</span>
         </button>`).join("")}
     </div>
 
-    <div class="note ${verdim ? "ok" : ""}" style="margin-top:18px">
-      ${verdim
+    <div class="note ${verdim && gonderiliyor === null ? "ok" : ""}" style="margin-top:18px">
+      ${gonderiliyor !== null
+        ? "Oyunuz gönderiliyor…"
+        : verdim
         ? "Oyunuz kaydedildi. Oylama kapanana kadar değiştirebilirsiniz. Sonuçları perdeden takip edebilirsiniz."
         : "Bir seçeneğe dokunarak oyunuzu kullanın."}
     </div>`;
@@ -177,20 +276,30 @@ function ciz() {
 async function oyVer(i) {
   if (busy || !poll) return;
   busy = true;
-  viewOylama.querySelectorAll(".option").forEach((b) => (b.disabled = true));
+  const pollId = poll.id;
+  ciz(i);
 
-  const { error } = await sb.from("votes").upsert(
-    { poll_id: poll.id, voter_id: me.id, option_index: i },
-    { onConflict: "poll_id,voter_id" }
-  );
+  // Zayıf ağda istek 8 sn içinde dönmezse iptal edilip en fazla 4 kez denenir.
+  // Aynı oyu iki kez göndermek zararsızdır: satır güncellenir, sayaç değişmez.
+  let sonuc;
+  for (let deneme = 0; deneme < 4; deneme++) {
+    sonuc = await sb.from("votes")
+      .upsert({ poll_id: pollId, voter_id: me.id, option_index: i }, { onConflict: "poll_id,voter_id" })
+      .abortSignal(zamanAsimi(8000));
+    if (!agHatasiMi(sonuc)) break;
+    await bekle(1000 * (deneme + 1));
+  }
   busy = false;
 
-  if (error) {
-    alert("Oy kaydedilemedi: " + error.message + "\nOylama kapanmış olabilir.");
+  if (sonuc.error) {
+    alert(agHatasiMi(sonuc)
+      ? "Bağlantı çok zayıf, oyunuz gönderilemedi. Lütfen seçeneğe tekrar dokunun."
+      : "Oy kaydedilemedi: " + sonuc.error.message + "\nOylama kapanmış olabilir.");
+    ciz();
     tazele();
     return;
   }
-  myVote = i;
+  if (poll && poll.id === pollId) myVote = i;
   ciz();
 }
 

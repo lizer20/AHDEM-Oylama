@@ -194,6 +194,32 @@ create policy votes_delete on public.votes for delete to authenticated using (pu
 drop policy if exists tally_read on public.poll_tally;
 create policy tally_read on public.poll_tally for select to authenticated using (true);
 
+-- ---------- Vekil ekranı için tek istek ----------
+--
+-- Vekilin telefonu açılışta üç şeye ihtiyaç duyar: kendi kaydı, açık oylama
+-- ve o oylamadaki kendi oyu. Üç ayrı istek yerine tek istekte döner; yavaş
+-- ağda her gidiş-dönüş saniyeler sürebildiği için fark hissedilir.
+--
+-- GÜVENLİK: security INVOKER — fonksiyon çağıranın yetkisiyle çalışır,
+-- yukarıdaki RLS kurallarının hepsi aynen geçerlidir. Yalnızca çağıranın
+-- kendi kaydını ve kendi oyunu döndürür (auth.uid()); parametre almaz,
+-- başkasının verisini sormak mümkün değildir. Yazma yapmaz.
+create or replace function public.vekil_durum() returns json
+language sql stable security invoker set search_path = public as $fn$
+  with acik as (
+    select * from polls where status = 'open'
+    order by opened_at desc nulls last limit 1
+  )
+  select json_build_object(
+    'me',   (select row_to_json(v) from voters v where v.id = auth.uid()),
+    'poll', (select row_to_json(a) from acik a),
+    'vote', (select o.option_index from votes o join acik a on a.id = o.poll_id
+              where o.voter_id = auth.uid())
+  )
+$fn$;
+revoke all on function public.vekil_durum() from public, anon;
+grant execute on function public.vekil_durum() to authenticated;
+
 -- ---------- Canlı yayın (Realtime) ----------
 
 do $blk$

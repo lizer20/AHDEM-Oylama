@@ -2,7 +2,10 @@
 //  AHDEM Oylama — ortak yardımcılar
 // ============================================================
 
-import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
+// Supabase kütüphanesi depoda, sabit sürüm ve tek dosya: yavaş ağda dış
+// sunucuya ve 9 ayrı dosyaya gitmek yerine aynı sunucudan tek dosya iner.
+// Sürüm güncellemek için README'deki "Kütüphaneyi güncellemek" bölümüne bak.
+import { createClient } from "./vendor/supabase-2.120.0.min.js";
 import { CONFIG } from "./config.js";
 
 export { CONFIG };
@@ -31,8 +34,30 @@ export const sb = createClient(
       autoRefreshToken: true,
       storageKey: "ahdem-oylama-" + ROL,
     },
+    global: { fetch: zamanAsimliFetch },
   }
 );
+
+/** ms sonra kendiliğinden iptal olan sinyal (eski tarayıcılarda da çalışır). */
+export function zamanAsimi(ms) {
+  const c = new AbortController();
+  setTimeout(() => c.abort(), ms);
+  return c.signal;
+}
+
+// Zayıf bağlantıda bir istek sonsuza dek askıda kalmasın: 15 sn içinde yanıt
+// başlamazsa iptal edilir, çağıran taraf hata alıp yeniden dener.
+function zamanAsimliFetch(girdi, ayar = {}) {
+  if (ayar.signal) return fetch(girdi, ayar);
+  return fetch(girdi, { ...ayar, signal: zamanAsimi(15000) });
+}
+
+/** Ağ kaynaklı (yeniden denemeye değer) hata mı? Yetki/kural hatası değil. */
+export function agHatasiMi(sonuc) {
+  return !!sonuc?.error && (sonuc.status === 0 || sonuc.status >= 500);
+}
+
+export const bekle = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const $ = (s, root = document) => root.querySelector(s);
 export const $$ = (s, root = document) => [...root.querySelectorAll(s)];
@@ -64,14 +89,36 @@ export function titleCase(s) {
 
 /** Vekil / yansıtma ekranı için anonim oturum açar. */
 export async function ensureAnonSession() {
-  let { data } = await sb.auth.getSession();
-  if (!data.session) {
-    const { error } = await sb.auth.signInAnonymously();
+  let { data: { session } } = await sb.auth.getSession();
+  if (!session) {
+    const { data, error } = await sb.auth.signInAnonymously();
     if (error) throw error;
-    ({ data } = await sb.auth.getSession());
+    session = data.session;
   }
-  if (data.session) sb.realtime.setAuth(data.session.access_token);
-  return data.session;
+  if (session) sb.realtime.setAuth(session.access_token);
+  return session;
+}
+
+/**
+ * Vekil ekranının ihtiyacı olan her şey tek istekte: vekil kaydım, açık
+ * oylama ve o oylamadaki oyum -> { me, poll, vote }.
+ * Veritabanındaki vekil_durum() fonksiyonunu kullanır; fonksiyon henüz
+ * kurulmamışsa aynı bilgiyi üç sorguyla, aynı anda sorarak toplar.
+ */
+export async function vekilDurum(uid) {
+  const r = await sb.rpc("vekil_durum");
+  if (!r.error) return { me: r.data?.me ?? null, poll: r.data?.poll ?? null, vote: r.data?.vote ?? null };
+  if (r.error.code !== "PGRST202") throw r.error;     // PGRST202: fonksiyon yok
+
+  const [v, p, o] = await Promise.all([
+    sb.from("voters").select("*").eq("id", uid).maybeSingle(),
+    sb.from("polls").select("*").eq("status", "open").order("opened_at", { ascending: false }).limit(1),
+    sb.from("votes").select("poll_id, option_index").eq("voter_id", uid),
+  ]);
+  for (const x of [v, p, o]) if (x.error) throw x.error;
+  const poll = p.data[0] ?? null;
+  const oy = poll ? o.data.find((x) => x.poll_id === poll.id) : null;
+  return { me: v.data ?? null, poll, vote: oy ? oy.option_index : null };
 }
 
 /** Şu an açık olan oylama (yoksa null). */
@@ -131,13 +178,13 @@ export async function getParticipants(pollId) {
 }
 
 /** Bir tabloyu canlı dinle. */
-export function listen(name, table, cb, filter = null) {
+export function listen(name, table, cb, filter = null, durumCb = null) {
   const ch = sb.channel(name).on(
     "postgres_changes",
     { event: "*", schema: "public", table, ...(filter ? { filter } : {}) },
     cb
   );
-  ch.subscribe();
+  ch.subscribe(durumCb ?? undefined);
   return ch;
 }
 

@@ -139,6 +139,26 @@ Bir iki dakika içinde `https://KULLANICI.github.io/DEPO/` adresinde yayına gir
   sayacını dinlemez; bu, Supabase'in aylık canlı mesaj kotasını da korur.
 * **Karar:** Sistem çoğunluk hesabı yapmaz, yalnızca sayıları ve yüzdeleri
   gösterir. Kararı başkan ilan eder.
+* **Yavaş internet:** Vekil ekranı dış sunucuya gitmez (yazı tipi yok, Supabase
+  kütüphanesi depoda tek dosya). Açılışta tek istek atar (`vekil_durum()`);
+  oylama açılınca canlı mesajdaki bilgiyle hemen çizilir. Canlı bağlantı
+  koparsa yeniden bağlanınca, ekran yeniden açılınca ve her 20–30 saniyede bir
+  durum yeniden sorulur. Oy gönderimi 8 sn'de yanıt almazsa 4 kez denenir;
+  bağlantı zayıfken ekranda uyarı bandı çıkar.
+
+### Kütüphaneyi güncellemek
+
+`assets/vendor/supabase-2.120.0.min.js` sabit sürümdür; kendiliğinden
+değişmez. Güncellemek gerekirse boş bir klasörde:
+
+```
+npm i @supabase/supabase-js@<sürüm> esbuild
+echo export { createClient } from "@supabase/supabase-js"; > giris.js
+npx esbuild giris.js --bundle --format=esm --platform=browser --minify --target=es2020 --outfile=supabase-<sürüm>.min.js
+```
+
+Çıkan dosyayı `assets/vendor/` içine koy; `assets/app.js` ve `index.html`
+içindeki dosya adını değiştir. Konferans haftası güncelleme yapma.
 
 ## Bilinen sınırlar
 
